@@ -1,7 +1,14 @@
 {
   "model": {
-    "name": "simple_res_cnn",
-    "width": 64,
-    "depth": 8
+    "name": "nafnet",
+    "img_channel": 3,
+
+    "width": 32,
+    "middle_blk_num": 1,
+    "enc_blk_nums": [1, 1, 1, 28],
+    "dec_blk_nums": [1, 1, 1, 1],
+
+    "drop_out_rate": 0.0,
+    "pad_mode": "reflect"
   }
 }

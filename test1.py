@@ -1,30 +1,19 @@
+import json
 import time
 from pathlib import Path
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from PIL import Image
 
-
-# --------- модель (как в train.py) ---------
-class SimpleDenoiser(nn.Module):
-    def __init__(self, in_ch=3, width=64, depth=8):
-        super().__init__()
-        layers = [nn.Conv2d(in_ch, width, 3, 1, 1), nn.ReLU(inplace=True)]
-        for _ in range(depth - 2):
-            layers += [nn.Conv2d(width, width, 3, 1, 1), nn.ReLU(inplace=True)]
-        layers += [nn.Conv2d(width, in_ch, 3, 1, 1)]
-        self.net = nn.Sequential(*layers)
-
-    def forward(self, x):
-        return x - self.net(x)
+from nafnet import NAFNet
 
 
-# --------- utils ---------
 def load_image_rgb_01(path: Path) -> torch.Tensor:
     im = Image.open(path).convert("RGB")
-    x = torch.from_numpy(__import__("numpy").array(im)).permute(2, 0, 1).contiguous()
+    x = torch.from_numpy(np.array(im)).permute(2, 0, 1).contiguous()
     return x.float().div_(255.0).unsqueeze(0)  # (1,3,H,W) float32 [0,1]
 
 
@@ -34,8 +23,17 @@ def save_image_rgb_01(x: torch.Tensor, path: Path) -> None:
     Image.fromarray(x_u8, mode="RGB").save(path)
 
 
+def _safe_pad_reflect(patch: torch.Tensor, pad_w: int, pad_h: int) -> torch.Tensor:
+    if pad_w <= 0 and pad_h <= 0:
+        return patch
+    ph, pw = patch.shape[-2:]
+    mode = "reflect"
+    if ph <= 1 or pw <= 1:
+        mode = "constant"
+    return F.pad(patch, (0, pad_w, 0, pad_h), mode=mode, value=0.0)
+
+
 def infer_tiled(net: nn.Module, x: torch.Tensor, tile: int = 512, overlap: int = 64) -> torch.Tensor:
-    # x: (1,C,H,W)
     b, c, h, w = x.shape
     if h <= tile and w <= tile:
         return net(x)
@@ -62,7 +60,7 @@ def infer_tiled(net: nn.Module, x: torch.Tensor, tile: int = 512, overlap: int =
             ph, pw = patch.shape[-2:]
 
             if ph != tile or pw != tile:
-                patch = F.pad(patch, (0, tile - pw, 0, tile - ph), mode="reflect")
+                patch = _safe_pad_reflect(patch, pad_w=tile - pw, pad_h=tile - ph)
 
             pred = net(patch)[:, :, :ph, :pw]
             win_crop = win[:, :, :ph, :pw]
@@ -73,15 +71,36 @@ def infer_tiled(net: nn.Module, x: torch.Tensor, tile: int = 512, overlap: int =
     return out / wgt
 
 
+def build_nafnet_from_baseline(baseline_path: Path) -> nn.Module:
+    cfg_model = json.loads(baseline_path.read_text(encoding="utf-8"))
+    m = cfg_model["model"]
+    name = str(m.get("name", "")).lower()
+    if name != "nafnet":
+        raise ValueError(f"baseline.json model.name must be 'nafnet', got {name!r}")
+
+    return NAFNet(
+        img_channel=int(m.get("img_channel", 3)),
+        width=int(m.get("width", 32)),
+        middle_blk_num=int(m.get("middle_blk_num", 1)),
+        enc_blk_nums=[int(x) for x in m.get("enc_blk_nums", [1, 1, 1, 28])],
+        dec_blk_nums=[int(x) for x in m.get("dec_blk_nums", [1, 1, 1, 1])],
+        drop_out_rate=float(m.get("drop_out_rate", 0.0)),
+        pad_mode=str(m.get("pad_mode", "reflect")),
+    )
+
+
 def main():
-    # --- пути (по умолчанию как у train.json save_dir) ---
     img_path = Path("test.png")
+    baseline_path = Path("baseline.json")
+
     ckpt_best = Path("runs/sidd_baseline/best.pt")
     ckpt_last = Path("runs/sidd_baseline/last.pt")
     out_path = Path("test_denoised.png")
 
     if not img_path.exists():
         raise FileNotFoundError("Не найден test.png в корне проекта")
+    if not baseline_path.exists():
+        raise FileNotFoundError("Не найден baseline.json в корне проекта")
 
     if ckpt_best.exists():
         ckpt_path = ckpt_best
@@ -93,8 +112,7 @@ def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     torch.backends.cudnn.benchmark = True
 
-    # --- модель должна совпадать с baseline.json, если ты его менял — поправь тут ---
-    net = SimpleDenoiser(in_ch=3, width=64, depth=8).to(device).eval()
+    net = build_nafnet_from_baseline(baseline_path).to(device).eval()
 
     ckpt = torch.load(ckpt_path, map_location="cpu")
     sd = ckpt["model"] if isinstance(ckpt, dict) and "model" in ckpt else ckpt
@@ -102,7 +120,6 @@ def main():
 
     x = load_image_rgb_01(img_path).to(device)
 
-    # ускорение/память
     if device.type == "cuda":
         net = net.to(memory_format=torch.channels_last)
         x = x.contiguous(memory_format=torch.channels_last)
