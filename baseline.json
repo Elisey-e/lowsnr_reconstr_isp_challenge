@@ -1,0 +1,7 @@
+{
+  "model": {
+    "name": "simple_res_cnn",
+    "width": 64,
+    "depth": 8
+  }
+}

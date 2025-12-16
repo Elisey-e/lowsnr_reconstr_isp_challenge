@@ -1,0 +1,21 @@
+{
+  "data_root": "SIDD_Small_sRGB_Only/Data",
+  "train_split": 0.95,
+  "seed": 1337,
+
+  "patch_size": 256,
+  "batch_size": 16,
+  "num_workers": 4,
+
+  "epochs": 5,
+  "lr": 0.0002,
+
+  "samples_per_image": 200,
+  "val_patches_per_image": 4,
+
+  "preload": true,
+  "share_memory": false,
+  "show_preload_pbar": true,
+
+  "save_dir": "runs/sidd_baseline"
+}
